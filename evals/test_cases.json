@@ -1,0 +1,73 @@
+{
+  "description": "八字排盘边界用例与输出结构评测集。运行: python3 evals/run_evals.py",
+  "cases": [
+    {
+      "name": "立春前 10 分钟仍属上一干支年",
+      "args": ["--birth", "1996-02-04 09:40", "--gender", "male", "--city", "北京", "--target-year", "2026"],
+      "assert": {"pillars.year.ganZhi": "乙亥", "pillars.month.ganZhi": "己丑"}
+    },
+    {
+      "name": "立春后 10 分钟进入丙子年寅月",
+      "args": ["--birth", "1996-02-04 22:00", "--gender", "male", "--city", "北京", "--target-year", "2026"],
+      "assert": {"pillars.year.ganZhi": "丙子", "pillars.month.ganZhi": "庚寅"}
+    },
+    {
+      "name": "晚子时 23:30 默认当日起算（sect 2）",
+      "args": ["--birth", "1996-04-30 23:30", "--gender", "female", "--city", "北京", "--target-year", "2026"],
+      "assert": {"pillars.day.ganZhi": "丁酉", "pillars.time.zhi": "子", "meta.sect": 2}
+    },
+    {
+      "name": "晚子时 sect 1 归次日起算",
+      "args": ["--birth", "1996-04-30 23:30", "--gender", "female", "--city", "北京", "--zi-sect", "1", "--target-year", "2026"],
+      "assert": {"pillars.day.ganZhi": "戊戌"}
+    },
+    {
+      "name": "乌鲁木齐真太阳时校正回退约 2 小时（时柱由戌转酉）",
+      "args": ["--birth", "1996-04-30 20:35", "--gender", "female", "--city", "乌鲁木齐", "--target-year", "2026"],
+      "assert": {"trueSolarTime.applied": true, "pillars.time.zhi": "酉"}
+    },
+    {
+      "name": "关闭真太阳时校正",
+      "args": ["--birth", "1996-04-30 20:35", "--gender", "female", "--city", "乌鲁木齐", "--no-true-solar", "--target-year", "2026"],
+      "assert": {"trueSolarTime.applied": false, "pillars.time.zhi": "戌"}
+    },
+    {
+      "name": "海外出生用经度指定（纽约）",
+      "args": ["--birth", "1990-08-15 06:20", "--gender", "male", "--longitude", "-74.01", "--target-year", "2026"],
+      "assert": {"trueSolarTime.applied": true, "trueSolarTime.longitude": -74.01}
+    },
+    {
+      "name": "目标年超出大运表仍可推算流年干支",
+      "args": ["--birth", "1996-04-30 20:35", "--gender", "female", "--city", "北京", "--target-year", "2100"],
+      "assert": {"liunian.target.ganZhi": "庚申"}
+    },
+    {
+      "name": "真太阳时把 00:10 回退到前一日，日柱随之变化",
+      "args": ["--birth", "2000-01-01 00:10", "--gender", "female", "--city", "上海", "--target-year", "2026"],
+      "assert": {"trueSolarTime.trueSolarTime": "1999-12-31 23:57", "pillars.day.ganZhi": "丁巳"}
+    },
+    {
+      "name": "农历输入先转公历再排盘",
+      "args": ["--birth", "1996-03-15 08:00", "--calendar", "lunar", "--gender", "male", "--city", "北京", "--target-year", "2026"],
+      "assert": {"trueSolarTime.trueSolarTime": "1996-05-02 07:52", "pillars.day.ganZhi": "己亥"}
+    },
+    {
+      "name": "城市名子串匹配经度（乌鲁木齐市）",
+      "args": ["--birth", "1996-04-30 20:35", "--gender", "女", "--city", "乌鲁木齐市", "--target-year", "2026"],
+      "assert": {"trueSolarTime.longitude": 87.62, "input.gender": "女"}
+    },
+    {
+      "name": "--lon 为 --longitude 别名",
+      "args": ["--birth", "1990-08-15 06:20", "--gender", "m", "--lon", "-74.01", "--target-year", "2026"],
+      "assert": {"trueSolarTime.longitude": -74.01, "input.gender": "男"}
+    }
+  ],
+  "schema_required_keys": [
+    "input", "trueSolarTime", "pillars", "dayMaster", "wuxing",
+    "shensha", "dayun", "liunian", "interactions", "meta"
+  ],
+  "pillar_required_keys": [
+    "label", "gan", "zhi", "ganZhi", "ganWuxing", "zhiWuxing",
+    "shiShenGan", "cangGan", "diShi", "naYin", "xunKong"
+  ]
+}
