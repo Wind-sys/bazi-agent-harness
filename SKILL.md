@@ -34,22 +34,24 @@ python3 scripts/bazi_calculator.py \
 ```
 
 若用户仅知农历，`--calendar lunar` 会先转公历再排盘；若出生地不在脚本内置城市表，用 `--lon`（`--longitude` 别名）传入经度，未收录城市不再报错，只按标准时排盘并在输出中注明。
+海外出生务必加 `--tz`（IANA 时区，如 `America/New_York`）；1986–1991 年中国夏令时由脚本自动回拨并在 `trueSolarTime.chinaDstShiftMinutes` 标注。
 脚本缺失依赖时先执行 `pip install -r scripts/requirements.txt`。
 
 ### 第三步：分步推理（严格按顺序，不得跳步）
 
-1. **原局定调** — 读 `references/xiyongshen_rules.md`，依据 `dayMaster`、`pillars.day.diShi`、`wuxing.percent` 判定旺衰，给出喜用神与忌神，并写出判断依据。
+1. **原局定调** — 读 `references/xiyongshen_rules.md`，依据 `wuxing.sameSidePercent` / `wuxing.bias` 与 `pillars.day.diShi` 判定旺衰，用 `tiaohou.yongShen` 定调候首要用神，给出喜用神与忌神，并写出判断依据。
 2. **大运底色** — 用 `dayun.current` 判断当前十年大运对喜忌的整体影响（顺向 / 逆向 / 中性）。
-3. **流年断事** — 读 `references/liunian_interactions.md`，只用 `interactions.withDayunAndLiunian` 中真实存在的条目定位变动；十神意象查 `references/ten_gods_modern.md`。
-4. **行动建议** — 输出 3 条可执行建议，每条包含触发依据与时间窗口。
+3. **流年断事** — 读 `references/liunian_interactions.md`，只用 `interactions.withDayunAndLiunian` 与 `flags` 中真实存在的条目定位变动，按 `weight` 判量级、`dominant` 判落点；十神意象查 `references/ten_gods_modern.md`。
+4. **关键月份** — 从 `liunian.months` 取流月干支与其 `interactions`，只把流月层面确有信号的月份写进报告，禁止自行推算月份。
+5. **行动建议** — 输出 3 条可执行建议，每条包含触发依据与时间窗口。
 
 按需加载：只有当 JSON 中出现特定组合（伤官见官、岁运并临、财星破印、从格/专旺）时才读取对应规则文件，避免上下文膨胀。
 
 ### 第四步：输出模板（固定四段）
 
-1. **命盘速览卡片** — Markdown 表格：四柱、十神、藏干、当前大运、目标流年；表下注明是否做真太阳时校正及所用经度。
-2. **原局能量与喜用神定调** — 通俗语言说明性格底色、喜用五行与有利环境。
-3. **流年运势全景拆解** — 按事业 / 财富 / 感情 / 身心分维度给趋势与关键月份（月份须由 `dayun.current.liunian` 与关系位置推导，不得编造）。
+1. **命盘速览卡片** — Markdown 表格：四柱、十神、藏干、当前大运、目标流年；表下注明真太阳时校正参数（经度、时区、夏令时是否回拨）。
+2. **原局能量与喜用神定调** — 通俗语言说明性格底色、喜用五行、调候用神是否原局有根、有利环境。
+3. **流年运势全景拆解** — 按事业 / 财富 / 感情 / 身心分维度给趋势，关键月份必须引用 `liunian.months` 的具体流月干支与信号。
 4. **流年行动锦囊** — 3 条具体建议。
 
 若用户为"未知时辰"降级模式，在第一段顶部加一行提示：仅三柱推演，时柱相关结论（结果、投资、晚辈）不予输出。

@@ -60,12 +60,33 @@
       "name": "--lon 为 --longitude 别名",
       "args": ["--birth", "1990-08-15 06:20", "--gender", "m", "--lon", "-74.01", "--target-year", "2026"],
       "assert": {"trueSolarTime.longitude": -74.01, "input.gender": "男"}
+    },
+    {
+      "name": "1986–1991 中国夏令时回拨 1 小时",
+      "args": ["--birth", "1990-06-10 08:30", "--gender", "male", "--city", "北京", "--target-year", "2026"],
+      "assert": {"trueSolarTime.chinaDstShiftMinutes": 60, "trueSolarTime.standardMeridian": 120.0}
+    },
+    {
+      "name": "海外时区按当地标准经线换算且不加中国夏令时",
+      "args": ["--birth", "1990-08-15 06:20", "--gender", "male", "--city", "纽约", "--tz", "America/New_York", "--target-year", "2026"],
+      "assert": {"trueSolarTime.standardMeridian": -75.0, "trueSolarTime.chinaDstShiftMinutes": null}
+    },
+    {
+      "name": "黄金对照：1949-10-01 日柱甲子",
+      "args": ["--birth", "1949-10-01 12:00", "--gender", "male", "--city", "北京", "--target-year", "2026"],
+      "assert": {"pillars.day.ganZhi": "甲子"}
+    },
+    {
+      "name": "黄金对照：1900-01-01 日柱甲戌",
+      "args": ["--birth", "1900-01-01 12:00", "--gender", "female", "--city", "北京", "--target-year", "2026"],
+      "assert": {"pillars.day.ganZhi": "甲戌"}
     }
   ],
   "schema_required_keys": [
-    "input", "trueSolarTime", "pillars", "dayMaster", "wuxing",
-    "shensha", "dayun", "liunian", "interactions", "meta"
+    "input", "trueSolarTime", "pillars", "dayMaster", "wuxing", "tiaohou",
+    "shensha", "flags", "dayun", "liunian", "interactions", "meta"
   ],
+  "liunian_month_count": 12,
   "pillar_required_keys": [
     "label", "gan", "zhi", "ganZhi", "ganWuxing", "zhiWuxing",
     "shiShenGan", "cangGan", "diShi", "naYin", "xunKong"

@@ -11,6 +11,7 @@
 
 import argparse
 import json
+import os
 import sys
 from datetime import datetime, timedelta
 
@@ -72,9 +73,49 @@ PILLAR_KEYS = ["year", "month", "day", "time"]
 PILLAR_LABELS = {"year": "年柱", "month": "月柱", "day": "日柱", "time": "时柱"}
 
 
-def adjust_true_solar_time(dt, longitude, base_longitude=120.0):
+def _nth_sunday(year, month, n):
+    d = datetime(year, month, 1)
+    first = d.weekday()  # 周一=0
+    day = 1 + (6 - first) % 7 + 7 * (n - 1)
+    return datetime(year, month, day, 2, 0, 0)
+
+
+def china_dst_shift(dt, tz_name):
+    """中国 1986–1991 年夏令时：1986 年 5/4–9/13，其余年份 4 月与 9 月的第二个星期日。
+
+    仅对中国时区生效；海外出生不适用。
+    """
+    if tz_name and tz_name not in {"Asia/Shanghai", "Asia/Chongqing", "Asia/Harbin", "Asia/Urumqi"}:
+        return 0
+    if not 1986 <= dt.year <= 1991:
+        return 0
+    if dt.year == 1986:
+        start, end = datetime(1986, 5, 4, 2), datetime(1986, 9, 13, 2)
+    else:
+        start = _nth_sunday(dt.year, 4, 2)
+        end = _nth_sunday(dt.year, 9, 2)
+    return 60 if start <= dt < end else 0
+
+
+def zone_meridian(dt, tz_name):
+    """返回 (标准经线度数, 说明)。未给时区时按东经 120 度；已扣除夏令时偏移。"""
+    if not tz_name:
+        return 120.0, "未指定时区，按东经 120 度标准时"
+    try:
+        from zoneinfo import ZoneInfo
+        aware = dt.replace(tzinfo=ZoneInfo(tz_name))
+        offset = aware.utcoffset()
+        dst = aware.dst() or timedelta(0)
+        minutes = (offset - dst).total_seconds() / 60
+    except Exception as exc:  # 时区名错误或 tzdata 缺失
+        return 120.0, f"时区 {tz_name} 不可用（{exc}），按东经 120 度标准时"
+    sign = "+" if minutes >= 0 else "-"
+    return minutes / 4.0, f"时区 {tz_name} 标准时 UTC{sign}{abs(minutes) / 60:g}，标准经线 {minutes / 4.0:g}°"
+
+
+def adjust_true_solar_time(dt, longitude, meridian=120.0):
     """经度时差 + 均时差（近似）修正为真太阳时。"""
-    delta_minutes = (longitude - base_longitude) * 4.0
+    delta_minutes = (longitude - meridian) * 4.0
     # 均时差近似式（分钟），精度约 ±1 分钟，足够择时用途
     n = dt.timetuple().tm_yday
     b = 2 * 3.141592653589793 * (n - 81) / 364.0
@@ -113,6 +154,22 @@ def _hit(kind, branches, labels, desc, **extra):
            "positions": list(labels), "desc": desc}
     hit.update(extra)
     return hit
+
+
+POSITION_WEIGHT = {"month": 3.0, "day": 2.5, "大运": 2.0, "流年": 2.0,
+                   "流月": 1.5, "time": 1.5, "year": 1.0}
+
+
+def _annotate(hits):
+    """给每条关系补位置权重与旺方判定：月令一侧优先，权重高者为主导方。"""
+    for h in hits:
+        s1, s2 = h["positions"][0], h["positions"][1]
+        w1 = POSITION_WEIGHT.get(s1, 1.0) + (2.0 if s1 == "month" else 0.0)
+        w2 = POSITION_WEIGHT.get(s2, 1.0) + (2.0 if s2 == "month" else 0.0)
+        h["weight"] = round(w1 + w2, 1)
+        h["sideStrength"] = {s1: w1, s2: w2}
+        h["dominant"] = s1 if w1 > w2 else (s2 if w2 > w1 else "均势")
+    return hits
 
 
 def interactions(labeled):
@@ -171,25 +228,143 @@ def interactions(labeled):
                 hits.append(_hit(kind, members, [s for s, z in zhi_labeled if z in members],
                                  f"凑齐{name}（{''.join(members)}），涉及：{'、'.join(matched)}",
                                  name=name))
-    return sorted(hits, key=lambda h: (h["kind"], h["positions"]))
+    all_zhi = {z for _, z in zhi_labeled}
+    for combo in ZHI_SANHE:
+        members, name = combo[:3], combo[3]
+        present = [z for z in members if z in all_zhi]
+        if len(present) == 3:
+            continue  # 全三合已在上面输出
+        if len(present) == 2:
+            peak = {"水局": "子", "木局": "卯", "火局": "午", "金局": "酉"}[name]
+            if peak in present:
+                matched = [f"{s}({z})" for s, z in zhi_labeled if z in present]
+                hits.append(_hit("半合", present, [s for s, z in zhi_labeled if z in present],
+                                 f"{''.join(present)}半合{name}（含旺神{peak}），涉及：{'、'.join(matched)}",
+                                 name=name))
+    return _annotate(sorted(hits, key=lambda h: (h["kind"], h["positions"])))
+
+
+MONTH_ORDER = ["寅", "卯", "辰", "巳", "午", "未", "申", "酉", "戌", "亥", "子", "丑"]
+TIAOHOU_TABLE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                             "references", "tiaohou_table.md")
+
+
+def load_tiaohou(path=TIAOHOU_TABLE):
+    """从 references/tiaohou_table.md 解析调候表（唯一数据源，便于校勘）。"""
+    table = {}
+    with open(path, encoding="utf-8") as fh:
+        for line in fh:
+            if not line.strip().startswith("|"):
+                continue
+            cells = [c.strip() for c in line.strip().strip("|").split("|")]
+            if cells[0] in ("日干", "---") or set(cells[0]) <= {"-"}:
+                continue
+            if cells[0] in GAN and len(cells) == 13:
+                table[cells[0]] = cells[1:]
+    missing = [g for g in GAN if g not in table]
+    if missing:
+        sys.exit(f"调候表缺少日干 {missing}，请检查 {path}")
+    return table
+
+
+TIAOHOU = load_tiaohou()
+
+JIE_NAMES = ["小寒", "立春", "惊蛰", "清明", "立夏", "芒种",
+             "小暑", "立秋", "白露", "寒露", "立冬", "大雪"]
+
+
+def liunian_months(year, day_gan, base_labeled):
+    """按节气输出目标年 12 个流月：起止时刻、干支、十神，及与 base 的关系。"""
+    table = Lunar.fromYmdHms(year, 6, 15, 12, 0, 0).getJieQiTable()
+    starts = [(name, table[name]) for name in JIE_NAMES]
+    months = []
+    for i, (name, solar) in enumerate(starts):
+        end = starts[i + 1][1] if i + 1 < len(starts) else table[JIE_NAMES[0]].next(1)
+        gz = solar.getLunar().getEightChar().getMonth()
+        labeled = base_labeled + [("流月", gz[0]), ("流月", gz[1])]
+        hits = [h for h in interactions(labeled) if "流月" in h["positions"]]
+        months.append({
+            "jie": name,
+            "start": solar.toYmdHms(),
+            "end": end.toYmdHms() if i + 1 < len(starts) else f"{year + 1}-01-05 前后",
+            "ganZhi": gz, "ganShiShen": ten_god(day_gan, gz[0]),
+            "interactions": hits,
+        })
+    return months
+
+
+def special_flags(pillars, current, target_gz):
+    """输出岁运并临、伏吟、空亡填实、月令逢冲等标记，供 references 直接取用断法。"""
+    flags = []
+    if current and current["ganZhi"] == target_gz:
+        flags.append({"flag": "岁运并临", "detail": f"大运{target_gz}与流年{target_gz}相同"})
+    for key in PILLAR_KEYS:
+        if pillars[key]["ganZhi"] == target_gz:
+            flags.append({"flag": "伏吟", "detail": f"流年{target_gz}与{PILLAR_LABELS[key]}相同"})
+    if current and current["zhi"] == target_gz[1]:
+        flags.append({"flag": "运伏吟", "detail": f"流年支与当前大运支同为{target_gz[1]}"})
+    for key in PILLAR_KEYS:
+        kong = pillars[key]["xunKong"]
+        if target_gz[1] in kong:
+            flags.append({"flag": "空亡填实", "detail": f"流年支{target_gz[1]}填{PILLAR_LABELS[key]}空亡{kong}"})
+    for a, b in ZHI_LIUCHONG:
+        if pillars["month"]["zhi"] == a and target_gz[1] == b:
+            flags.append({"flag": "冲提纲", "detail": f"流年{target_gz[1]}冲月令{a}"})
+    return flags
 
 
 def shensha(day_gan, pillars):
-    """常用神煞：天乙贵人、桃花（咸池）、驿马、华盖、羊刃。"""
+    """神煞：天乙贵人、天德、月德、文昌、禄、羊刃、桃花、驿马、华盖。
+
+    桃花/驿马/华盖兼看年支与日支；天德月德以天干落柱计。
+    """
     gui = {"甲": ["丑", "未"], "乙": ["子", "申"], "丙": ["亥", "酉"], "丁": ["亥", "酉"],
            "戊": ["丑", "未"], "己": ["子", "申"], "庚": ["丑", "未"], "辛": ["寅", "午"],
            "壬": ["卯", "巳"], "癸": ["卯", "巳"]}
+    wenchang = {"甲": "巳", "乙": "午", "丙": "申", "丁": "酉", "戊": "申",
+                "己": "酉", "庚": "亥", "辛": "子", "壬": "寅", "癸": "卯"}
+    lu = {"甲": "寅", "乙": "卯", "丙": "巳", "丁": "午", "戊": "巳",
+          "己": "午", "庚": "申", "辛": "酉", "壬": "亥", "癸": "子"}
+    yangren = {"甲": "卯", "乙": "寅", "丙": "午", "丁": "巳", "戊": "午",
+               "己": "巳", "庚": "酉", "辛": "申", "壬": "子", "癸": "亥"}
     taohua = {"申": "酉", "子": "酉", "辰": "酉", "亥": "子", "午": "卯", "卯": "子", "寅": "卯", "未": "卯", "巳": "午", "酉": "午", "丑": "午", "戌": "午"}
     yima = {"申": "寅", "子": "寅", "辰": "寅", "亥": "巳", "午": "申", "卯": "巳", "寅": "申", "未": "巳", "巳": "亥", "酉": "亥", "丑": "亥", "戌": "亥"}
     huagai = {"申": "辰", "子": "辰", "辰": "辰", "亥": "戌", "午": "戌", "卯": "戌", "寅": "戌", "未": "戌", "巳": "丑", "酉": "丑", "丑": "丑", "戌": "丑"}
-    result = {"天乙贵人": [], "桃花": [], "驿马": [], "华盖": []}
-    for label, table, key in (("天乙贵人", gui, day_gan), ("桃花", taohua, pillars["year"]["zhi"]),
-                              ("驿马", yima, pillars["year"]["zhi"]), ("华盖", huagai, pillars["year"]["zhi"])):
-        for target in table.get(key, []):
-            for name in PILLAR_KEYS:
-                if pillars[name]["zhi"] == target:
-                    result[label].append(PILLAR_LABELS[name])
+    yuede = {"寅": "丙", "午": "丙", "戌": "丙", "申": "壬", "子": "壬", "辰": "壬",
+             "亥": "甲", "卯": "甲", "未": "甲", "巳": "庚", "酉": "庚", "丑": "庚"}
+    tiande = dict(zip(MONTH_ORDER, ["丁", "申", "壬", "辛", "亥", "甲", "癸", "寅", "丙", "乙", "巳", "庚"]))
+    month_zhi = pillars["month"]["zhi"]
+
+    def where(target_zhi):
+        return [PILLAR_LABELS[k] for k in PILLAR_KEYS if pillars[k]["zhi"] == target_zhi]
+
+    def where_gan(target_gan):
+        return [PILLAR_LABELS[k] for k in PILLAR_KEYS if pillars[k]["gan"] == target_gan]
+
+    result = {"天乙贵人": [], "天德贵人": [], "月德贵人": [], "文昌": [],
+              "禄": [], "羊刃": [], "桃花": [], "驿马": [], "华盖": []}
+    result["天乙贵人"] = where_many(pillars, gui[day_gan])
+    result["天德贵人"] = where_gan(tiande[month_zhi])
+    result["月德贵人"] = where_gan(yuede[month_zhi])
+    result["文昌"] = where(wenchang[day_gan])
+    result["禄"] = where(lu[day_gan])
+    result["羊刃"] = where(yangren[day_gan])
+    for key in ("year", "day"):  # 年支、日支双轨起桃花/驿马/华盖
+        for label, table in (("桃花", taohua), ("驿马", yima), ("华盖", huagai)):
+            for pos in where(table[pillars[key]["zhi"]]):
+                if pos not in result[label]:
+                    result[label].append(pos)
     return result
+
+
+def where_many(pillars, targets):
+    out = []
+    for t in targets:
+        for k in PILLAR_KEYS:
+            pos = PILLAR_LABELS[k]
+            if pillars[k]["zhi"] == t and pos not in out:
+                out.append(pos)
+    return out
 
 
 def build_pillars(dt, sect):
@@ -215,15 +390,31 @@ def build_pillars(dt, sect):
 
 
 def wuxing_summary(pillars):
+    """加权五行统计：天干 1.0；地支藏干本气 0.6 / 中气 0.3 / 余气 0.1；月令 ×3。
+
+    地支五行不单独再计一次，避免本气被重复统计。
+    """
+    cang_weight = [0.6, 0.3, 0.1]
     counts = {"木": 0, "火": 0, "土": 0, "金": 0, "水": 0}
-    for p in pillars.values():
-        counts[p["ganWuxing"]] += 1
-        for cg in p["cangGan"]:
-            weight = 1.0 if cg["gan"] == p["zhi"] else 0.5
-            counts[GAN_WUXING[cg["gan"]]] += weight
-        counts[p["zhiWuxing"]] += 1
+    for key, p in pillars.items():
+        counts[p["ganWuxing"]] += 1.0
+        month_mult = 3.0 if key == "month" else 1.0
+        for i, cg in enumerate(p["cangGan"]):
+            w = cang_weight[i] if i < len(cang_weight) else 0.1
+            counts[GAN_WUXING[cg["gan"]]] += w * month_mult
     total = sum(counts.values()) or 1
-    return {k: round(v, 2) for k, v in counts.items()}, {k: f"{v / total * 100:.1f}%" for k, v in counts.items()}
+    day = pillars["day"]["gan"]
+    me = GAN_WUXING[day]
+    sheng = {"木": "火", "火": "土", "土": "金", "金": "水", "水": "木"}
+    yin = next(k for k, v in sheng.items() if v == me)  # 生我者为印
+    same = counts[me] + counts[yin]
+    return ({"weightedScore": {k: round(v, 2) for k, v in counts.items()},
+             "percent": {k: f"{v / total * 100:.1f}%" for k, v in counts.items()},
+             "missing": [k for k, v in counts.items() if v == 0],
+             "dayMasterElement": me, "resourceElement": yin,
+             "sameSideScore": round(same, 2),
+             "sameSidePercent": f"{same / total * 100:.1f}%",
+             "bias": "偏旺" if same / total > 0.4 else ("偏弱" if same / total < 0.25 else "中和")})
 
 
 def resolve_longitude(city, lon):
@@ -256,6 +447,7 @@ def main():
     ap.add_argument("--longitude", "--lon", dest="longitude", type=float,
                     help="出生地经度（东经为正），优先于 --city")
     ap.add_argument("--no-true-solar", action="store_true", help="跳过真太阳时校正")
+    ap.add_argument("--tz", help="出生地 IANA 时区，如 Asia/Shanghai / America/New_York")
     ap.add_argument("--zi-sect", type=int, choices=[1, 2], default=2, help="晚子时换日: 2=当日起算(默认), 1=次日起算")
     ap.add_argument("--target-year", type=int, default=datetime.now().year)
     ap.add_argument("--years", type=int, default=3, help="目标流年前后推演年数")
@@ -266,9 +458,18 @@ def main():
     male = args.gender in {"male", "m", "男"}
 
     correction = {"applied": not args.no_true_solar and longitude is not None,
-                  "city": args.city, "longitude": longitude, "location": loc_desc}
+                  "city": args.city, "longitude": longitude, "location": loc_desc,
+                  "timezone": args.tz}
+    dst = china_dst_shift(dt, args.tz)
+    if dst:
+        dt += timedelta(minutes=dst)
+        correction["chinaDstShiftMinutes"] = dst
+        correction["dstNote"] = "出生时刻处于 1986–1991 年中国夏令时区间，已回拨 1 小时"
     if correction["applied"]:
-        dt, dlon, eot = adjust_true_solar_time(dt, longitude)
+        meridian, tz_desc = zone_meridian(dt, args.tz)
+        correction["standardMeridian"] = meridian
+        correction["timezoneNote"] = tz_desc
+        dt, dlon, eot = adjust_true_solar_time(dt, longitude, meridian)
         correction.update({"longitudeDeltaMinutes": dlon, "equationOfTimeMinutes": eot,
                            "trueSolarTime": dt.strftime("%Y-%m-%d %H:%M")})
     else:
@@ -276,7 +477,7 @@ def main():
 
     ec, pillars = build_pillars(dt, args.zi_sect)
     day_gan = pillars["day"]["gan"]
-    counts, percents = wuxing_summary(pillars)
+    wuxing = wuxing_summary(pillars)
 
     yun = ec.getYun(1 if male else 0)
     dayun = []
@@ -303,6 +504,7 @@ def main():
     if current:
         labeled += [("大运", current["gan"]), ("大运", current["zhi"])]
     labeled += [("流年", target_gz[0]), ("流年", target_gz[1])]
+    months = liunian_months(args.target_year, day_gan, labeled)
 
     result = {
         "input": {"birth": args.birth, "calendar": args.calendar,
@@ -312,15 +514,19 @@ def main():
         "pillars": pillars,
         "dayMaster": {"gan": day_gan, "wuxing": GAN_WUXING[day_gan],
                       "diShi": pillars["day"]["diShi"]},
-        "wuxing": {"weightedScore": counts, "percent": percents,
-                   "missing": [k for k, v in counts.items() if v == 0]},
+        "wuxing": wuxing,
         "shensha": shensha(day_gan, pillars),
+        "flags": special_flags(pillars, current, target_gz),
+        "tiaohou": {"source": "穷通宝鉴摘要", "dayGan": day_gan,
+                    "monthZhi": pillars["month"]["zhi"],
+                    "yongShen": TIAOHOU[day_gan][MONTH_ORDER.index(pillars["month"]["zhi"])]},
         "dayun": {"start": {"year": yun.getStartYear(), "month": yun.getStartMonth(),
                             "day": yun.getStartDay(), "hour": yun.getStartHour()},
                   "startSolarYear": yun.getStartSolar().getYear(),
                   "forward": yun.isForward(), "list": dayun[:8], "current": current},
         "liunian": {"target": {"year": args.target_year, "ganZhi": target_gz,
-                               "ganShiShen": ten_god(day_gan, target_gz[0])}},
+                               "ganShiShen": ten_god(day_gan, target_gz[0])},
+                    "months": months},
         "interactions": {"natal": interactions(labeled[:8]),
                          "withDayunAndLiunian": interactions(labeled)},
         "meta": {"sect": args.zi_sect, "trueSolarApplied": correction["applied"]},

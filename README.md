@@ -26,9 +26,15 @@ python3 scripts/bazi_calculator.py \
   --gender female --city "北京" --target-year 2026
 ```
 
-常用参数：`--lon`（`--longitude` 别名，未收录城市/海外）、`--no-true-solar`、`--zi-sect 1|2`（晚子时换日）、`--years N`。`--calendar lunar` 会先把农历转公历再排盘；城市名支持子串匹配（如"乌鲁木齐市"）。
+常用参数：`--lon`（`--longitude` 别名）、`--tz`（IANA 时区，海外出生必填）、`--no-true-solar`、`--zi-sect 1|2`（晚子时换日）、`--years N`。`--calendar lunar` 会先把农历转公历再排盘；城市名支持子串匹配；1986–1991 年中国夏令时自动回拨 1 小时。
 
-输出 JSON 顶层字段：`input` `trueSolarTime` `pillars` `dayMaster` `wuxing` `shensha` `dayun` `liunian` `interactions` `meta`。`interactions` 每条含 `kind` / `type` / `branches` / `positions` / `desc`。
+输出 JSON 顶层字段：`input` `trueSolarTime` `pillars` `dayMaster` `wuxing` `tiaohou` `shensha` `flags` `dayun` `liunian` `interactions` `meta`。
+
+- `wuxing`：天干 1.0、藏干本气 0.6/中气 0.3/余气 0.1、月令 ×3 加权，附 `sameSidePercent` 与 `bias`。
+- `tiaohou`：穷通宝鉴摘要的日干 × 月令调候用神。
+- `liunian.months`：目标年 12 个流月的节气起止、干支、十神及其与原局/大运的关系。
+- `interactions`：每条含 `kind` / `type` / `branches` / `positions` / `desc` / `weight` / `dominant`。
+- `flags`：岁运并临、伏吟、运伏吟、空亡填实、冲提纲。
 
 ## 评测
 
@@ -36,7 +42,7 @@ python3 scripts/bazi_calculator.py \
 python3 evals/run_evals.py
 ```
 
-覆盖立春交接、晚子时两种换日口径、真太阳时跨时区、农历输入、城市子串匹配、目标年超出大运表等 12 个边界用例，并校验输出结构完整性。
+覆盖立春交接、晚子时两种换日口径、真太阳时跨时区、历史夏令时、农历输入、城市子串匹配、日柱黄金对照、目标年超出大运表等 16 个用例，并校验输出结构、12 个流月是否齐全。
 
 ## 目录
 
@@ -46,6 +52,8 @@ python3 evals/run_evals.py
 - `references/ten_gods_modern.md` — 十神现代职场/财富/关系映射
 - `references/liunian_interactions.md` — 大运流年刑冲合害断事准则
 - `evals/` — 边界用例与断言脚本
+
+- `references/tiaohou_table.md` — 调候用神表（10×12），脚本唯一数据源，校勘直接改表格
 
 ## 边界
 
